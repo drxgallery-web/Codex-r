@@ -1,7 +1,7 @@
 {
   "name": "CODEX",
   "short_name": "CODEX",
-  "start_url": "./1",
+  "start_url": "./codex-r",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#050510",
