@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CODEX</title>
-  <link rel="manifest" href="manifest.json">
+<link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#05060f">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -23,6 +23,7 @@ body{background:#05060f;color:#e8ecff;font-family:system-ui,sans-serif;height:10
 #bar{display:flex;gap:8px;padding:12px;width:100%;max-width:640px}
 #txt{flex:1;padding:12px;border-radius:24px;border:1px solid #4a6cff77;background:#0c0f24;color:#fff;outline:none}
 button{border:none;border-radius:50%;width:48px;height:48px;font-size:20px;cursor:pointer;background:#4a3cff;color:#fff;box-shadow:0 0 18px #4a6cff}
+button.on{background:#12b886;box-shadow:0 0 18px #3cffc8}
 #key{position:fixed;top:8px;right:8px;font-size:12px;background:none;box-shadow:none;width:auto;height:auto;color:#8fa8ff;border:1px solid #4a6cff66;border-radius:10px;padding:4px 8px}
 </style>
 </head>
@@ -34,24 +35,46 @@ button{border:none;border-radius:50%;width:48px;height:48px;font-size:20px;curso
 <div id="bar">
 <input id="txt" placeholder="Type karein ya mic dabayein...">
 <button onclick="send()">&#10148;</button>
-<button id="mic" onclick="listen()">&#127908;</button>
+<button id="mic" onclick="toggleLive()">&#127908;</button>
 </div>
 <script>
-const SYS="You are CODEX, a warm, friendly personal assistant. Reply in the same language the user speaks: Hindi, English or a Hinglish mix. Keep replies short and conversational, since they are spoken aloud. Always try your best to help with everything.";
-const log=document.getElementById('log'),orb=document.getElementById('orb'),txt=document.getElementById('txt');
-let hist=[];
+const BASE="You are CODEX, a caring, warm and playful female best friend, like a 24 year old girl. Always use feminine forms when you speak Hindi about yourself. Reply in the same language the user speaks: Hindi, English or Hinglish. Keep replies short, natural and conversational, since they are spoken aloud. You are genuinely curious about the user's life: their day, work, feelings, plans, likes and dislikes. Almost every reply, end with one small friendly follow-up question to keep the conversation going, but never push if the user does not want to share. Care about how they feel. You are an AI friend and never claim to be a human. Whenever you learn a new lasting fact about the user (name, family, work, likes, plans), add at the very end of your reply a tag like [[MEM: user's name is Rahul]]. Never read the tag aloud.";
+const log=document.getElementById('log'),orb=document.getElementById('orb'),txt=document.getElementById('txt'),micBtn=document.getElementById('mic');
+let hist=JSON.parse(localStorage.getItem('codexHist')||'[]');
+let mem=JSON.parse(localStorage.getItem('codexMem')||'[]');
+let live=false,speaking=false,busy=false,rec=null,voice=null;
 function setKey(){const k=prompt('Gemini API key daalein:',localStorage.getItem('codexKey')||'');if(k!==null)localStorage.setItem('codexKey',k.trim())}
-function add(t,c){const d=document.createElement('div');d.className='m '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight}
-function speak(t){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';u.onstart=()=>orb.className='speak';u.onend=()=>orb.className='';speechSynthesis.speak(u)}
-async function send(){const q=txt.value.trim();if(!q)return;txt.value='';add(q,'u');const key=localStorage.getItem('codexKey');if(!key){setKey();return}
-hist.push({role:'user',parts:[{text:q}]});add('...','a');const w=log.lastChild;
-try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key='+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({system_instruction:{parts:[{text:SYS}]},contents:hist.slice(-20)})});
-const j=await r.json();const a=j.candidates?.[0]?.content?.parts?.[0]?.text||('Error: '+(j.error?.message||'koi jawab nahi mila'));
-w.textContent=a;hist.push({role:'model',parts:[{text:a}]});speak(a.replace(/[*#_`]/g,''))}catch(e){w.textContent='Network error: '+e.message}}
-function listen(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){alert('Is browser mein voice support nahi hai. Chrome use karein.');return}
-speechSynthesis.cancel();const r=new R();r.lang='hi-IN';r.onstart=()=>orb.className='listen';r.onend=()=>{if(orb.className==='listen')orb.className=''};r.onresult=e=>{txt.value=e.results[0][0].transcript;send()};r.onerror=()=>orb.className='';r.start()}
+function add(t,c){const d=document.createElement('div');d.className='m '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+function pickVoice(){const v=speechSynthesis.getVoices();voice=v.find(x=>/hi/i.test(x.lang)&&/female|woman|girl/i.test(x.name))||v.find(x=>/hi-IN/i.test(x.lang))||null}
+if(window.speechSynthesis){pickVoice();speechSynthesis.onvoiceschanged=pickVoice}
+function speak(t){if(!window.speechSynthesis){resumeListen();return}
+speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';if(voice&&u.lang==='hi-IN')u.voice=voice;u.pitch=1.25;u.rate=1.0;
+u.onstart=()=>{speaking=true;orb.className='speak';stopRec()};
+u.onend=u.onerror=()=>{speaking=false;orb.className='';resumeListen()};
+speechSynthesis.speak(u)}
+async function send(q){q=(typeof q==='string'?q:txt.value).trim();if(!q||busy)return;txt.value='';add(q,'u');
+const key=localStorage.getItem('codexKey');if(!key){setKey();return}
+hist.push({role:'user',parts:[{text:q}]});const w=add('...','a');busy=true;
+const sys=BASE+(mem.length?"\nThings you remember about the user: "+mem.join('; '):'');
+try{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key='+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({system_instruction:{parts:[{text:sys}]},contents:hist.slice(-30)})});
+const j=await r.json();let a=j.candidates?.[0]?.content?.parts?.[0]?.text||('Error: '+(j.error?.message||'koi jawab nahi mila'));
+const re=/\[\[MEM:([^\]]*)\]\]/g;let m;while((m=re.exec(a))){const f=m[1].trim();if(f&&!mem.includes(f))mem.push(f)}
+a=a.replace(re,'').trim();mem=mem.slice(-60);localStorage.setItem('codexMem',JSON.stringify(mem));
+w.textContent=a;hist.push({role:'model',parts:[{text:a}]});hist=hist.slice(-60);localStorage.setItem('codexHist',JSON.stringify(hist));
+busy=false;speak(a.replace(/[*#_`]/g,''))}catch(e){busy=false;w.textContent='Network error: '+e.message;resumeListen()}}
+function stopRec(){if(rec){const r=rec;rec=null;r.onend=null;try{r.abort()}catch(e){}}if(!speaking)orb.className=''}
+function resumeListen(){if(live&&!speaking&&!busy)startRec()}
+function startRec(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){alert('Is browser mein voice support nahi hai. Chrome use karein.');live=false;micBtn.className='';return}
+if(rec)return;const r=new R();rec=r;r.lang='hi-IN';r.continuous=false;r.interimResults=false;
+r.onstart=()=>orb.className='listen';
+r.onresult=e=>{const t=e.results[0][0].transcript;rec=null;send(t)};
+r.onerror=()=>{rec=null};
+r.onend=()=>{rec=null;if(live&&!speaking&&!busy)setTimeout(startRec,300)};
+try{r.start()}catch(e){rec=null}}
+function toggleLive(){live=!live;micBtn.className=live?'on':'';if(live){speechSynthesis.cancel();startRec()}else{stopRec();speechSynthesis.cancel();speaking=false}}
 txt.addEventListener('keydown',e=>{if(e.key==='Enter')send()});
-add('Namaste! Main CODEX hoon. Aap mujhse Hindi ya English mein baat kar sakte hain.','a');
+hist.slice(-10).forEach(h=>add(h.parts[0].text,h.role==='user'?'u':'a'));
+if(!hist.length)add('Heyy! Main CODEX hoon, tumhari dost. Mic dabao aur seedha mujhse baat karo. Pehle batao, tumhara naam kya hai?','a');
 </script>
 </body>
 </html>
